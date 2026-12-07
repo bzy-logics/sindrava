@@ -10,6 +10,7 @@ import { kinematicTree, type Contact } from "./kinematics";
 import { pathContact, type JointTargets } from "./jointMove";
 import { applyPose, axisOf, buildChain, dragDelta, type Chain } from "./scene";
 import { JointPanel } from "./JointPanel";
+import { attachModels, loadManifest, modelDir } from "./models";
 
 const SPACING = 3.2;
 const LINK_LEN = 2;
@@ -137,6 +138,9 @@ export default function Viewer() {
   // The render loop and pointer handlers read them through refs.
   const [selected, setSelected] = useState<string | null>(null);
   const [pose, setPose] = useState<JointTargets>({});
+  // Display models (models/<robot>/manifest.json) drawn on the measured robot: number of parts loaded.
+  const [modelParts, setModelParts] = useState(0);
+  const robotName = s.config?.name ?? null;
   const selectedRef = useRef(selected);
   const poseRef = useRef(pose);
   selectedRef.current = selected;
@@ -206,6 +210,25 @@ export default function Viewer() {
         preview.root.visible = false;
         robot.add(measured.root, commanded.root, preview.root);
       }
+    }
+    // Display models replace the measured robot's links once they have loaded.
+    const loading = new AbortController();
+    setModelParts(0);
+    if (chains && robotName) {
+      const sticks: THREE.Object3D[] = [];
+      chains.measured.root.traverse((o) => (o as THREE.Mesh).isMesh && sticks.push(o));
+      const measured = chains.measured;
+      void loadManifest(robotName, loading.signal).then(async (man) => {
+        if (!man || loading.signal.aborted) return;
+        const parts = await attachModels(measured, man, modelDir(robotName), loading.signal);
+        if (!parts.length || loading.signal.aborted) return;
+        for (const m of sticks) {
+          m.visible = false;
+          m.raycast = () => {};
+        }
+        framed = false; // frame the real size
+        setModelParts(parts.length);
+      });
     }
     if (!chains) [solidMat, ghostMat, fixedMat, limitMat, previewMat, ringMat].forEach((m) => m.dispose());
     // Selection marker: a ring around the selected joint's axis.
@@ -350,6 +373,7 @@ export default function Viewer() {
     tick();
 
     return () => {
+      loading.abort();
       renderer.domElement.removeEventListener("pointerdown", onDown);
       renderer.domElement.removeEventListener("pointermove", onMove);
       renderer.domElement.removeEventListener("pointerup", onUp);
@@ -363,7 +387,7 @@ export default function Viewer() {
       renderer.domElement.remove();
     };
     // Rebuild only when the axis set changes (axesKey), not on every telemetry frame.
-  }, [axesKey]);
+  }, [axesKey, robotName]);
 
   return (
     <div className="viewer">
@@ -382,7 +406,9 @@ export default function Viewer() {
         )}
         <div className="muted small viewer-mode">
           {tree?.ok
-            ? "Connected robot from the profile's geometry."
+            ? modelParts > 0
+              ? `Connected robot from the profile's geometry, drawn with its display model (${modelParts} meshes).`
+              : "Connected robot from the profile's geometry."
             : "Axes shown separately: the robot profile has no geometry ([axis.geometry]), so how they are mounted is unknown."}
         </div>
         {tree?.ok && (

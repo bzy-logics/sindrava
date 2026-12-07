@@ -3,3 +3,4 @@ dist
 *.local
 .motioncore
 .ratavyr
+public/models/
